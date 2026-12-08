@@ -264,6 +264,8 @@ function values() {
   const bd = /^\d{4}-\d{2}-\d{2}$/.test(p.birth || "") ? DocxFill.roc(p.birth) : null;
   v.birth_roc = bd ? "民國" + bd.full : (p.birth || ""); v.birth_ad = bd ? bd.ad : (p.birth || ""); v.birth = v.birth_roc;
   v.org_title = [p.org, p.title].filter(Boolean).join(" ");
+  v.bank_full = [p.bank_name, p.bank_branch].filter(Boolean).join(" ");
+  Object.assign(v, Mapper.addressValues(p.address, "addr_"), Mapper.addressValues(p.mail_address || p.address, "maddr_"));
   (D ? D.custom : []).forEach((c, i) => { if (c.label) v["custom_" + (i + 1)] = c.value; });
   Object.assign(v, { event_title: e.ev_title, event_org: e.ev_org, event_time: e.ev_time, event_hours: e.ev_hours, event_place: e.ev_place, purpose: e.ev_purpose });
   const amt = e.ev_amount.replace(/[,\s元]/g, "");
@@ -383,7 +385,7 @@ function rulePlan() {
   }
   const i = F.pdf; const text = i.fields.filter(f => f.type === "text");
   if (text.length) { const p = Mapper.mapPdfFields(text); return p; }
-  return Mapper.mapPdfText(i.items, { vlines: i.vlines });
+  return Mapper.mapPdfText(i.items, { vlines: i.vlines, runs: i.runs });
 }
 $("#btnRule").addEventListener("click", async () => { if (!F.kind) return; F.plan = rulePlan(); await rebuild(true); saveTemplate(); });
 
@@ -592,7 +594,7 @@ async function rebuildPdf(full) {
   try {
     const fills = p.fills.filter(o => o.enabled !== false).map(o => ({ field: o.field, text: renderVal(o, v) })).filter(o => o.text && !refsMissingText(o.text));
     const checks = p.checks.filter(o => o.enabled !== false).map(o => ({ field: o.field, on: !!o.on }));
-    const places = p.places.filter(o => o.enabled !== false).map(o => ({ page: o.page, x: o.x, y: o.y, xs: o.xs, size: o.size, text: refsMissing(o, v) ? "" : renderVal(o, v) })).filter(o => o.text);
+    const places = p.places.filter(o => o.enabled !== false).map(o => ({ page: o.page, x: o.x, y: o.y, xs: o.xs, align: o.align, maxW: o.maxW, alt: o.alt, rowH: o.rowH, size: o.size, text: refsMissing(o, v) ? "" : renderVal(o, v) })).filter(o => o.text);
     const bytes = await PdfFill.build(new Uint8Array(F.bytes), { fills, checks, places }, fIdx);
     F.out = new Blob([bytes], { type: "application/pdf" }); $("#btnDlForm").disabled = false;
   } catch (e) { console.error(e); F.out = null; $("#btnDlForm").disabled = true; toast("PDF 產生失敗：" + (e.message || e), 6000); }
@@ -643,6 +645,10 @@ function drawOverlays() {
     const place = () => {
       d.style.top = (ph - o.y - size * 0.88) * s + "px";
       if (o.xs && o.xs.length && text) { d.style.left = (o.xs[0] - size * 0.6) * s + "px"; d.style.width = (o.xs[o.xs.length - 1] - o.xs[0] + size * 1.2) * s + "px"; }
+      else if (o.align === "right" && text) {
+        const L = Mapper.layoutRight(o, text, (t, z) => Array.from(t).reduce((n, ch) => n + (/[\x20-\x7e]/.test(ch) ? 0.56 : 1), 0) * z);
+        d.style.fontSize = L.size * s + "px"; d.style.left = L.x * s + "px"; d.style.top = (ph - L.y - L.size * 0.88) * s + "px";
+      }
       else d.style.left = o.x * s + "px";
     };
     if (o.xs && o.xs.length && text) {

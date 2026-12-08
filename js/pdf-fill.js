@@ -12,7 +12,7 @@
     const opts = { data: bytes.slice(0), cMapUrl: BASE + "lib/cmaps/", cMapPacked: true, standardFontDataUrl: BASE + "lib/standard_fonts/", isEvalSupported: false };
     if (root.RAF_CMAP_JSON) opts.CMapReaderFactory = JsonCMapReader;
     const doc = await pdfjs.getDocument(opts).promise;
-    const pages = []; const items = []; const vlines = {}; let tid = 0;
+    const pages = []; const items = []; const runs = []; const vlines = {}; let tid = 0;
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
       const vp = page.getViewport({ scale: 1 });
@@ -35,6 +35,7 @@
         }
         merged.push({ ...it });
       }
+      raw.forEach(r => runs.push({ page: p, str: r.str, x: r1(r.x), y: r1(r.y), w: r1(r.w), h: r1(r.h) }));
       vlines[p] = await vectorLines(page, pdfjs.OPS);
       merged.forEach(m => items.push({ id: "t" + (++tid), page: p, str: m.str, x: r1(m.x), y: r1(m.y), w: r1(m.w), h: r1(m.h) }));
     }
@@ -56,7 +57,7 @@
       });
     } catch (e) { /* not loadable by pdf-lib: overlay only */ }
     const sig = pages.map(p => `${Math.round(p.w)}x${Math.round(p.h)}`).join(",") + "|" + items.map(i => i.str).join("|").slice(0, 4000) + "|" + fields.map(f => f.name).join(",");
-    return { doc, pages, items, fields, sig, vlines };
+    return { doc, pages, items, runs, fields, sig, vlines };
   }
   const r1 = v => Math.round(v * 10) / 10;
 
@@ -158,6 +159,10 @@
       if (Array.isArray(p.xs) && p.xs.length) {
         const chars = Array.from(p.text.replace(/[\s-]/g, ""));
         chars.forEach((ch, i) => { const cx = p.xs[i]; if (cx == null) return; const w = font.widthOfTextAtSize(ch, size); pg.drawText(ch, { x: cx - w / 2 + box.x, y: p.y + box.y, size, font, color }); });
+      } else if (p.align === "right") {
+        // value written to the left of a printed unit (市, 區, 號 …): right-aligned, shrunk to fit its blank
+        const L = root.Mapper.layoutRight(p, p.text, (t, z) => font.widthOfTextAtSize(t, z));
+        pg.drawText(p.text, { x: L.x + box.x, y: L.y + box.y, size: L.size, font, color });
       } else pg.drawText(p.text, { x: p.x + box.x, y: p.y + box.y, size, font, color });
     }
     return pdf.save();

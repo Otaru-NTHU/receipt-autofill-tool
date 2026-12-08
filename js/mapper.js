@@ -22,7 +22,7 @@
   const LABEL = Object.fromEntries(ALL.map(f => [f.k, f.l]));
   Object.assign(LABEL, { phone_any: "電話", event_title: "講題／活動", event_org: "邀請單位", event_hours: "時數", event_place: "地點", event_time: "時間",
     amount: "金額", amount_fmt: "金額", amount_cn: "國字金額", event_date: "活動日期", today_full: "填表日期", zip_address: "戶籍地址", mail_zip_address: "通訊地址",
-    org_title: "現職", birth_roc: "出生日期", birth_ad: "出生日期（西元）" });
+    org_title: "現職", birth_roc: "出生日期", birth_ad: "出生日期（西元）", bank_full: "銀行及分行" });
 
   // ---------- label dictionary (first match wins; tested on the label with spaces, hints and English removed) ----------
   const RULES = [
@@ -195,6 +195,8 @@
       }
     }
     walk(analysis.blocks);
+    if (ops.some(o => o.key === "bank_name") && !ops.some(o => o.key === "bank_branch"))
+      ops.forEach(o => { if (o.key === "bank_name") { o.value = "{bank_full}"; o.label = "銀行及分行"; } });
     return { title: "", ops, left_blank: [], missing: [], mode: "rule" };
   }
 
@@ -217,22 +219,35 @@
         else if (/^[\s　]*[（(][\s　]*$/.test(rest)) {
           const close = items.filter(o => sameRow(it, o) && o.x > it.x && /^[\s　]*[）)]/.test(o.str)).sort((a, b) => a.x - b.x)[0];
           x = close ? close.x + close.w + 3 : it.x + it.w + 3;
-        } else if (h.find.length > 3) x = it.x + it.w * ((h.index + 2) / Math.max(s.length, 1)) + 2;
+        } else if (/NT\$/.test(h.prefix)) x = it.x + it.w * ((h.index + 1 + (rest ? s.indexOf("NT$", h.index) - h.index + 2 : 0)) / Math.max(s.length, 1)) + 4;
+        else if (h.find.length > 3) x = it.x + it.w * ((h.index + 2) / Math.max(s.length, 1)) + 2;
         void endIdx;
+        if (DIGIT_KEYS.has(h.k)) {
+          const cells = cellsRight(it);
+          if (cells.boxes.length >= 3) { pushPlace(h.k, it, cells.boxes[0] - 4, cells.boxes); hit = true; continue; }
+          const bb = boxesBelow(it);
+          if (bb) { pushPlace(h.k, { ...it, y: bb.y }, bb.boxes[0] - 4, bb.boxes); hit = true; continue; }
+        }
         pushPlace(h.k, it, x);
         hit = true;
       }
       if (hit) continue;
       let k = keyOf(s); if (k === "code_generic") k = "bank_code";
+      if (k && /[：:][\s　]*[^\s　_＿□（(]/.test(s)) k = null;   // "講題：○○" is already filled in
       if (k) {
         const cells = cellsRight(it);
         if (DIGIT_KEYS.has(k) && cells.boxes.length >= 3) pushPlace(k, it, cells.boxes[0] - 4, cells.boxes);
         else if (DIGIT_KEYS.has(k) && boxesBelow(it)) { const bb = boxesBelow(it); pushPlace(k, { ...it, y: bb.y }, bb.boxes[0] - 4, bb.boxes); }
         else {
-          let x = cells.first != null && cells.first - (it.x + it.w) >= 2 ? cells.first + 4 : it.x + it.w + 6;
+          const gapToLine = cells.first != null ? cells.first - (it.x + it.w) : null;
+          // a rule far away is the table's edge, not the next cell: write just after the label instead
+          let x = gapToLine != null && gapToLine >= 2 && gapToLine <= 150 ? cells.first + 4 : it.x + it.w + 8;
           // skip over a hint or □□□ already printed at the start of that cell
           const block = items.filter(o => o !== it && sameRow(it, o) && o.x >= x - 6 && o.x < x + 60).sort((a, b) => a.x - b.x)[0];
           if (block && (/^[\s　□＿_]+$/.test(block.str) || /^[（(]/.test(block.str.trim()))) x = block.x + block.w + 6;
+          // an English caption / colon / NT$ printed right after the label ("應領 Gross Paid ：NT$"): write after it
+          const tailLbl = items.filter(o => o !== it && sameRow(it, o) && o.x >= it.x + it.w - 2 && o.x < it.x + it.w + 90).sort((a, b) => a.x - b.x)[0];
+          if (tailLbl && /^[A-Za-z .\/()（）]*[：:]?[\s　]*(NT\$)?[\s　_＿]*$/.test(tailLbl.str) && /[A-Za-z：:$]/.test(tailLbl.str)) x = Math.max(x, tailLbl.x + tailLbl.w + 4);
           pushPlace(k, it, x);
         }
       }
@@ -280,9 +295,90 @@
       if (xs) pl.xs = xs;
       if (same >= 0) places[same] = pl; else places.push(pl);
     }
+    // printed address template (縣/市 鄉/鎮 … 號 樓之) next to an address label → one value per blank
+    for (const key of ["zip_address", "mail_zip_address"]) {
+      const i = places.findIndex(p => p.key === key); if (i < 0) continue;
+      const lab = items.find(it => it.page === places[i].page && Math.abs(it.y - places[i].y) < 1 && keyOf(it.str.replace(/[：:].*$/, "")) === key) || null;
+      const parts = lab && addressTemplate(lab, key === "zip_address" ? "addr_" : "maddr_");
+      if (parts) places.splice(i, 1, ...parts);
+    }
+    if (places.some(p => p.key === "bank_name") && !places.some(p => p.key === "bank_branch"))
+      places.forEach(p => { if (p.key === "bank_name") { p.value = "{bank_full}"; p.label = "銀行及分行"; } });
     return { title: "", places, left_blank: [], missing: [], mode: "rule" };
+
+    function addressTemplate(lab, prefix) {
+      const runs = (opts.runs || []).filter(r => r.page === lab.page && r.y <= lab.y + 2 && r.y >= lab.y - 42 && r.x > lab.x + lab.w - 2);
+      const chars = [];
+      for (const r of runs) {
+        const t = r.str.replace(/[\s　]/g, ""); if (!t || !/^[縣市鄉鎮區村里鄰路街段巷弄號樓之]+$/.test(t)) continue;
+        const cw = r.w / Math.max(Array.from(r.str).length, 1);
+        Array.from(r.str).forEach((ch, j) => { if (ch.trim()) chars.push({ ch, x: r1(r.x + cw * j), w: cw, y: r.y, h: r.h }); });
+      }
+      if (chars.length < 6) return null;
+      // columns: chars stacked at (nearly) the same x across the two printed rows
+      chars.sort((a, b) => a.x - b.x);
+      const cols = [];
+      for (const c of chars) { const col = cols.find(k => Math.abs(k.x - c.x) < c.w * 0.6); if (col) col.items.push(c); else cols.push({ x: c.x, items: [c] }); }
+      cols.sort((a, b) => a.x - b.x);
+      // room to the left of a printed unit on one row: back to the previous printed char on that row (or the label)
+      const rowYs = [...new Set(chars.map(c => c.y))];
+      const roomOn = (y, x) => { const prev = chars.filter(c => c.y === y && c.x + c.w <= x + 0.5).reduce((m, c) => Math.max(m, c.x + c.w), Math.abs(y - lab.y) < 1 ? lab.x + lab.w : lab.x + lab.w); return r1(x - 1.5 - prev - 1); };
+      const out = []; let ci = 0;
+      for (const [k, group] of Object.entries(UNIT_GROUP)) {
+        let j = ci; while (j < cols.length && !cols[j].items.some(c => group.includes(c.ch))) j++;
+        if (j >= cols.length) continue;
+        const col = cols[j]; ci = j + 1;
+        const unit = col.items.filter(c => group.includes(c.ch)); const x = Math.min(...unit.map(c => c.x));
+        const h = col.items[0].h;
+        const opts = rowYs.filter(y => col.items.some(c => c.y === y)).map(y => ({ y, maxW: Math.max(6, roomOn(y, x)) }));
+        const best = opts.reduce((m, o) => o.maxW > m.maxW ? o : m, opts[0]);
+        const pl = { page: lab.page, x: r1(x - 1.5), align: "right", y: best.y, maxW: best.maxW, size: fit(h), rowH: h, value: `{${prefix}${k}}`, label: "地址・" + ADDR_LABEL[k], key: prefix + k };
+        // stacked units (市/縣, 路/街): write between the two rows when it fits, else on the roomier row
+        if (opts.length > 1) { const mid = { y: r1((opts[0].y + opts[1].y) / 2), maxW: Math.min(...opts.map(o => o.maxW)) }; pl.alt = { y: best.y, maxW: best.maxW }; pl.y = mid.y; pl.maxW = mid.maxW; }
+        out.push(pl);
+      }
+      const zhi = chars.find(c => c.ch === "之");
+      if (zhi) out.push({ page: lab.page, x: r1(zhi.x + zhi.w + 1), y: zhi.y, size: fit(zhi.h), value: `{${prefix}tail}`, label: "地址・樓之", key: prefix + "tail" });
+      return out.length >= 4 ? out : null;
+    }
   }
   const r1 = v => Math.round(v * 10) / 10;
+  // ---------- Taiwan address → parts (for forms printed with a 縣/市 鄉/鎮 … 號 樓 template) ----------
+  const ADDR_PARTS = [
+    ["county", "[縣市]", 4], ["district", "[鄉鎮市區]", 4], ["village", "[村里]", 4], ["lin", "鄰", 4], ["road", "(?:大道|路|街)", 12],
+    ["sec", "段", 4], ["lane", "巷", 6], ["alley", "弄", 6], ["no", "號", 8], ["floor", "樓", 4]];
+  function parseAddress(addr) {
+    let rest = String(addr || "").replace(/[\s　]/g, "").replace(/^\d{3,6}/, "").replace(/^(臺灣省|台灣省)/, "");
+    const out = {};
+    for (const [k, unit, max] of ADDR_PARTS) {
+      const m = rest.match(new RegExp("^(.{1," + max + "}?)(" + unit + ")"));
+      if (!m) continue;
+      out[k] = { name: m[1], unit: m[2] }; rest = rest.slice(m[0].length);
+    }
+    if (rest) out.tail = rest.replace(/^之/, "");
+    return out;
+  }
+  // flat values for templates: addr_county … addr_floor, addr_tail ("maddr_" for the mailing address)
+  function addressValues(addr, prefix) {
+    const p = parseAddress(addr); const v = {};
+    for (const [k] of ADDR_PARTS) v[prefix + k] = p[k] ? p[k].name : "";
+    v[prefix + "tail"] = p.tail || "";
+    return v;
+  }
+  const ADDR_LABEL = { county: "縣市", district: "鄉鎮市區", village: "村里", lin: "鄰", road: "路街", sec: "段", lane: "巷", alley: "弄", no: "號", floor: "樓", tail: "樓之" };
+  const UNIT_GROUP = { county: "縣市", district: "鄉鎮市區", village: "村里", lin: "鄰", road: "路街道", sec: "段", lane: "巷", alley: "弄", no: "號", floor: "樓" };
+
+  // where a right-aligned value really goes: shrink to its blank, use the roomier row if needed,
+  // and if it still won't fit at a readable size, write it small just above the blank
+  function layoutRight(p, text, measure) {
+    const base = p.size || 11; let y = p.y, room = p.maxW || 1e9;
+    let sz = Math.min(base, base * room / Math.max(measure(text, base), 0.1));
+    if (sz < base * 0.85 && p.alt && p.alt.maxW > room) { y = p.alt.y; room = p.alt.maxW; sz = Math.min(base, base * room / Math.max(measure(text, base), 0.1)); }
+    if (sz >= 7) return { x: p.x - measure(text, sz), y, size: sz };
+    sz = Math.min(base, 8); const w = measure(text, sz);
+    return { x: p.x - room / 2 - w / 2, y: y + (p.rowH || base) * 0.62, size: sz };
+  }
+
   const fit = h => Math.max(8, Math.min(12, Math.round((h || 11) * 0.95)));
 
   // fillable fields: [{id,name,label}] → fills
@@ -298,6 +394,6 @@
   }
   const cleanName = n => String(n || "").replace(/^.*[.\/]/, "").replace(/\[\d+\]$/, "").replace(/[_\d]+$/, "");
 
-  const api = { FIELDS, ALL, LABEL, keyOf, labelsIn, mapDocx, mapPdfText, mapPdfFields, DIGIT_KEYS };
+  const api = { FIELDS, ALL, LABEL, keyOf, labelsIn, mapDocx, mapPdfText, mapPdfFields, DIGIT_KEYS, parseAddress, addressValues, layoutRight };
   if (typeof module !== "undefined") module.exports = api; else root.Mapper = api;
 })(this);
